@@ -1,0 +1,26 @@
+{
+    "configurations": [
+        {
+            "name": "STM32C092 (CMake Debug)",
+            "compileCommands": "${workspaceFolder}/build/Debug/compile_commands.json",
+            "compilerPath": "/opt/st/stm32cubeclt_1.22.0/GNU-tools-for-STM32/bin/arm-none-eabi-gcc",
+            "includePath": [
+                "${workspaceFolder}/Core/Inc",
+                "${workspaceFolder}/Drivers/STM32C0xx_HAL_Driver/Inc",
+                "${workspaceFolder}/Drivers/STM32C0xx_HAL_Driver/Inc/Legacy",
+                "${workspaceFolder}/Drivers/BSP/STM32C0xx_Nucleo",
+                "${workspaceFolder}/Drivers/CMSIS/Device/ST/STM32C0xx/Include",
+                "${workspaceFolder}/Drivers/CMSIS/Include"
+            ],
+            "defines": [
+                "USE_HAL_DRIVER",
+                "USE_NUCLEO_64",
+                "STM32C092xx",
+                "DEBUG"
+            ],
+            "cStandard": "gnu11",
+            "intelliSenseMode": "gcc-arm"
+        }
+    ],
+    "version": 4
+}

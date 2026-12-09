@@ -1,0 +1,70 @@
+{
+    "version": "2.0.0",
+    "options": {
+        "env": {
+            "CLT": "/opt/st/stm32cubeclt_1.22.0",
+            "PATH": "/opt/st/stm32cubeclt_1.22.0/CMake/bin:/opt/st/stm32cubeclt_1.22.0/Ninja/bin:/opt/st/stm32cubeclt_1.22.0/GNU-tools-for-STM32/bin:/opt/st/stm32cubeclt_1.22.0/STM32CubeProgrammer/bin:${env:PATH}"
+        }
+    },
+    "tasks": [
+        {
+            "label": "Build",
+            "detail": "Configure (CMake preset Debug) and build",
+            "type": "shell",
+            "command": "cmake --preset Debug && cmake --build --preset Debug",
+            "group": "build",
+            "problemMatcher": {
+                "base": "$gcc",
+                "fileLocation": ["autoDetect", "${workspaceFolder}/build/Debug"]
+            }
+        },
+        {
+            "label": "Clean",
+            "type": "shell",
+            "command": "cmake --build --preset Debug --target clean",
+            "group": "build",
+            "problemMatcher": []
+        },
+        {
+            "label": "Rebuild",
+            "dependsOrder": "sequence",
+            "dependsOn": ["Clean", "Build"],
+            "group": "build",
+            "problemMatcher": []
+        },
+        {
+            "label": "Flash",
+            "detail": "Build, then program build/Debug/first-stm.elf via ST-LINK and reset",
+            "type": "shell",
+            "command": "STM32_Programmer_CLI -c port=SWD -w build/Debug/first-stm.elf -v -rst",
+            "dependsOn": "Build",
+            "group": "build",
+            "problemMatcher": []
+        },
+        {
+            "label": "Test connection",
+            "detail": "Connect to the board via ST-LINK and print probe/chip info (read-only)",
+            "type": "shell",
+            "command": "STM32_Programmer_CLI -c port=SWD",
+            "group": "build",
+            "problemMatcher": []
+        },
+        {
+            "label": "Debug: start GDB server",
+            "detail": "ST-LINK GDB server on port 61234 (used by launch.json, exits when GDB disconnects)",
+            "type": "shell",
+            "command": "\"$CLT/STLink-gdb-server/bin/ST-LINK_gdbserver\" -p 61234 -l 1 -d -s -m 0 -k -cp \"$CLT/STM32CubeProgrammer/bin\"",
+            "dependsOn": "Build",
+            "isBackground": true,
+            "problemMatcher": {
+                "owner": "stlink-gdbserver",
+                "pattern": { "regexp": "^(ERROR.*)$", "message": 1 },
+                "background": {
+                    "activeAt": "beginsPattern",
+                    "beginsPattern": "ST-LINK GDB server",
+                    "endsPattern": "Waiting for debugger connection"
+                }
+            }
+        }
+    ]
+}
