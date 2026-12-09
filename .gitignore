@@ -1,0 +1,53 @@
+# Build output (Makefile: build/, CMake presets: build/<preset>/)
+build/
+Debug/
+Release/
+out/
+
+# Object files and build artifacts
+*.o
+*.d
+*.lst
+*.su
+*.cyclo
+*.elf
+*.hex
+*.bin
+*.map
+*.list
+*.a
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+cmake_install.cmake
+compile_commands.json
+.cache/
+
+# STM32CubeIDE / Eclipse (in case the project is opened there)
+.settings/
+*.launch
+.metadata/
+RemoteSystemsTempFiles/
+
+# CubeMX backups
+*.ioc.bak
+Backup/
+
+# VS Code: share project config, ignore personal state
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/c_cpp_properties.json
+
+# Claude Code: share agents, ignore personal settings
+.claude/settings.local.json
+
+# Editor / OS
+*~
+*.swp
+.DS_Store
+Thumbs.db
