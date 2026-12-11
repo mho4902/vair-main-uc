@@ -50,6 +50,9 @@ static volatile vesc_can_stats_t s_stats;
 /* Last protocol error (PSR.LEC, 1..6) seen by vesc_can_process(), 0 = none since last print */
 static uint8_t s_last_lec = 0;
 
+/* Receiver of standard 11-bit frames (application protocol) */
+static vesc_can_sid_handler_t s_sid_handler = NULL;
+
 _Static_assert((VESC_CAN_RX_RING_SIZE & (VESC_CAN_RX_RING_SIZE - 1U)) == 0U, "ring size must be a power of 2");
 _Static_assert(VESC_CAN_RX_RING_SIZE <= 256U, "ring indices are 8 bit");
 
@@ -654,6 +657,18 @@ static void handle_ext_frame(uint32_t eid, const uint8_t *d, uint8_t len)
       }
       break;
 
+    case VESC_CAN_PKT_STATUS_6:
+      /* 4 x f16(1e3): ADC1 V, ADC2 V, ADC3 V, PPM -> V*1000 = mV */
+      if ((len >= 8U) && ((n = node_get_or_add(id)) != NULL))
+      {
+        n->adc1_mV      = get_i16(&d[0]);
+        n->adc2_mV      = get_i16(&d[2]);
+        n->adc3_mV      = get_i16(&d[4]);
+        n->ppm_x1000    = get_i16(&d[6]);
+        n->status6_tick = now_tick();
+      }
+      break;
+
     /* ---- BMS broadcast: id = BMS id ---- */
     case VESC_CAN_PKT_BMS_SOC_SOH_TEMP_STAT:
       if ((len >= 8U) && ((n = node_get_or_add(id)) != NULL))
@@ -766,7 +781,11 @@ void vesc_can_process(void)
     }
     else
     {
-      /* Standard frames are not VESC protocol (e.g. LispBM can-send-sid) */
+      /* Standard frames are not VESC protocol (application ids, LispBM can-send-sid) */
+      if (s_sid_handler != NULL)
+      {
+        s_sid_handler((uint16_t)f.id, f.data, f.len);
+      }
       VESC_LOG("CAN RX SID 0x%03lX len=%u data=", (unsigned long)f.id, f.len);
       for (uint8_t i = 0; i < f.len; i++)
       {
@@ -782,6 +801,11 @@ void vesc_can_process(void)
     VESC_LOG("CAN RX: %lu frames lost so far\r\n", (unsigned long)lost);
     reported_lost = lost;
   }
+}
+
+void vesc_can_set_sid_handler(vesc_can_sid_handler_t handler)
+{
+  s_sid_handler = handler;
 }
 
 /* ---------------------------------------------------------------------------

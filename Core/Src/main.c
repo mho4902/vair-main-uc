@@ -25,6 +25,7 @@
 /* USER CODE BEGIN Includes */
 #include <stddef.h>
 
+#include "drive_mode.h"
 #include "vesc_can.h"
 /* USER CODE END Includes */
 
@@ -46,6 +47,8 @@
 #define REPLY_TIMEOUT_MS        100U
 /* Ignore button edges closer together than this (contact bounce) */
 #define BUTTON_DEBOUNCE_MS      50U
+/* Periodic status line on the console */
+#define STATUS_PRINT_PERIOD_MS  10000U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -62,10 +65,6 @@ FDCAN_HandleTypeDef hfdcan1;
 
 /* USER CODE BEGIN PV */
 static uint32_t buttonCounter = 0;
-/* ESC limits read at start-up = "full speed"; half speed halves the max duty cycle */
-static vesc_can_mcconf_temp_t fullLimits;
-static bool haveFullLimits = false;
-static bool halfSpeed = false;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -74,8 +73,8 @@ static void MX_GPIO_Init(void);
 static void MX_FDCAN1_Init(void);
 /* USER CODE BEGIN PFP */
 static bool WaitNodeTick(uint8_t id, size_t tickOffset, uint32_t since);
-static bool ReadFullLimits(void);
-static void ToggleMaxSpeed(void);
+static void PrintDriveStatus(const char *tag, bool sinceLastPress);
+static void ShowModeOnLeds(void);
 static void PrintEsc(void);
 static void PrintBms(void);
 /* USER CODE END PFP */
@@ -121,6 +120,9 @@ int main(void)
   {
     Error_Handler();
   }
+  /* Standard-id frames (drive mode command) go to the drive mode module */
+  vesc_can_set_sid_handler(drive_mode_on_sid);
+  drive_mode_init(VESC_ESC_ID);
   /* USER CODE END 2 */
 
   /* Initialize leds */
@@ -145,27 +147,27 @@ int main(void)
 
   /* -- Sample board code to send message over COM1 port ---- */
   printf("Welcome to STM32 world !\r\n");
-  printf("VESC CAN node id %lu, 500 kbit/s - button toggles max speed full/half\r\n", (unsigned long)CAN_NODE_ID);
-  if (!ReadFullLimits())
-  {
-    printf("ESC %u: limits not readable yet, retrying on button press\r\n", VESC_ESC_ID);
-  }
+  printf("VESC CAN node id %lu, 500 kbit/s, ESC %u\r\n", (unsigned long)CAN_NODE_ID, VESC_ESC_ID);
+  printf("Drive mode REGULAR/GLIDE: button or CAN 0x%03X (B0 0=regular 1=glide 2=toggle),\r\n"
+         "  only at standstill with throttle released. Status on CAN 0x%03X every %u ms.\r\n"
+         "  LED green = REGULAR, blue = GLIDE. Speed limit %u.%u km/h.\r\n",
+         (unsigned)DRIVE_CAN_SID_CMD, (unsigned)DRIVE_CAN_SID_STATUS, (unsigned)DRIVE_STATUS_PERIOD_MS,
+         (unsigned)(DRIVE_SPEED_LIMIT_KMH_X10 / 10), (unsigned)(DRIVE_SPEED_LIMIT_KMH_X10 % 10));
 
-  /* -- Sample board code to switch on leds ---- */
-  BSP_LED_On(LED_GREEN);
-  BSP_LED_On(LED_BLUE);
+  /* -- LEDs show the drive mode ---- */
+  ShowModeOnLeds();
 
   /* USER CODE END BSP */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  bool toggle = false;
   uint32_t lastPressTick = 0;
+  uint32_t lastStatusPrintTick = HAL_GetTick();
 
   while (1)
   {
 
-    /* -- Sample board code for User push-button in interrupt mode ---- */
+    /* -- User push-button in interrupt mode ---- */
     if (BspButtonState == BUTTON_PRESSED)
     {
       /* Update button state */
@@ -174,21 +176,13 @@ int main(void)
       if ((HAL_GetTick() - lastPressTick) >= BUTTON_DEBOUNCE_MS)
       {
         lastPressTick = HAL_GetTick();
+        buttonCounter++;
+        printf("--- button %lu\r\n", (unsigned long)buttonCounter);
 
-        /* -- Sample board code to toggle leds ---- */
-        if(toggle == true){
-          BSP_LED_Toggle(LED_GREEN);
-          toggle = false;
-        }else{
-          BSP_LED_Toggle(LED_BLUE);
-          toggle = true;
-        }
-
-        /* ---- Toggle the ESC's max speed between full and half ---- */
-        ToggleMaxSpeed();
+        /* ---- Toggle the drive mode (refused unless standing still, throttle released) ---- */
+        (void)drive_mode_request(DRIVE_REQ_TOGGLE, "button");
 
         /* ---- Example WRITE: counter as standard frame for the LispBM script ---- */
-        buttonCounter++;
         uint8_t counterData[4] = {
           (uint8_t)(buttonCounter >> 24), (uint8_t)(buttonCounter >> 16),
           (uint8_t)(buttonCounter >> 8),  (uint8_t)buttonCounter
@@ -207,7 +201,8 @@ int main(void)
           (void)WaitNodeTick(VESC_ESC_ID, offsetof(vesc_can_node_t, values_tick), requestTick);
         }
 
-        printf("--- counter %lu\r\n", (unsigned long)buttonCounter);
+        PrintDriveStatus("button", true);
+        drive_mode_mark_max();
         PrintEsc();
         PrintBms();
         vesc_can_print_bus_errors();
@@ -216,6 +211,15 @@ int main(void)
 
     /* Listen every cycle: decode received frames silently into the node table */
     vesc_can_process();
+    /* Drive mode: glide limit, VESC limit writes, status frame */
+    drive_mode_task();
+    ShowModeOnLeds();
+
+    if ((HAL_GetTick() - lastStatusPrintTick) >= STATUS_PRINT_PERIOD_MS)
+    {
+      lastStatusPrintTick = HAL_GetTick();
+      PrintDriveStatus("status", false);
+    }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -373,58 +377,91 @@ static bool WaitNodeTick(uint8_t id, size_t tickOffset, uint32_t since)
   return false;
 }
 
-/**
-  * @brief  Read the ESC's current limits and remember them as "full speed".
-  *         Note: if this board restarts while the ESC is in half mode, half becomes
-  *         the new "full" until the ESC reboots (the change lives only in its RAM).
-  */
-static bool ReadFullLimits(void)
+/* Print km/h*10 as "12.3 km/h", or "? km/h" while the VESC setup info is unknown */
+static void PrintKmh(int32_t kmh_x10, bool known)
 {
-  uint32_t since = HAL_GetTick();
-  if (!vesc_can_request_mcconf_temp(VESC_ESC_ID) ||
-      !WaitNodeTick(VESC_ESC_ID, offsetof(vesc_can_node_t, mcconf_tick), since))
+  if (known)
   {
-    return false;
-  }
-  fullLimits = vesc_can_get_node(VESC_ESC_ID)->mcconf;
-  haveFullLimits = true;
-  printf("ESC %u: full-speed max duty ", VESC_ESC_ID);
-  PrintScaled((int32_t)(fullLimits.max_duty * 1000.0f), 10);
-  printf("%%\r\n");
-  return true;
-}
-
-/**
-  * @brief  Switch the ESC's max duty cycle between full and half (RAM only, not stored).
-  *         min_duty is the release threshold (not a reverse limit) and stays unchanged.
-  */
-static void ToggleMaxSpeed(void)
-{
-  if (!haveFullLimits && !ReadFullLimits())
-  {
-    printf("max speed: ESC limits unknown (no reply), not changed\r\n");
-    return;
-  }
-
-  bool newHalf = !halfSpeed;
-  vesc_can_mcconf_temp_t conf = fullLimits;   /* all other limits stay as configured */
-  if (newHalf)
-  {
-    conf.max_duty *= 0.5f;
-  }
-
-  uint32_t since = HAL_GetTick();
-  if (vesc_can_set_mcconf_temp(VESC_ESC_ID, &conf) &&
-      WaitNodeTick(VESC_ESC_ID, offsetof(vesc_can_node_t, mcconf_ack_tick), since))
-  {
-    halfSpeed = newHalf;
-    printf("max speed: %s (max duty ", halfSpeed ? "HALF" : "FULL");
-    PrintScaled((int32_t)(conf.max_duty * 1000.0f), 10);
-    printf("%%)\r\n");
+    PrintScaled(kmh_x10, 10);
+    printf(" km/h");
   }
   else
   {
-    printf("max speed: no ack from ESC, still %s\r\n", halfSpeed ? "HALF" : "FULL");
+    printf("? km/h");
+  }
+}
+
+/**
+  * @brief  Print the drive state: mode, speed, limit, throttle/brake ADC voltages
+  *         from the VESC (STATUS_6) and the highest speed.
+  * @param  sinceLastPress also print the highest speed since the last button press
+  */
+static void PrintDriveStatus(const char *tag, bool sinceLastPress)
+{
+  drive_info_t d;
+  drive_mode_get_info(&d);
+
+  printf("[%s] mode=%s speed=", tag, drive_mode_name(d.mode));
+  PrintKmh(d.speed_kmh_x10, d.speed_limit_ok);
+  printf(" (%ld erpm) limit=", (long)d.erpm);
+  PrintKmh(d.limit_kmh_x10, d.speed_limit_ok);
+  if (d.mode == DRIVE_MODE_GLIDE)
+  {
+    printf(" hold=");
+    PrintKmh(d.glide_kmh_x10, d.speed_limit_ok);
+    printf(" (drives from %u.%u)", (unsigned)(GLIDE_MIN_KMH_X10 / 10), (unsigned)(GLIDE_MIN_KMH_X10 % 10));
+  }
+  printf(" drive=%s vesc=%s esc=", d.drive_enabled ? "on" : "OFF",
+         d.vesc_acked ? "acked" : (d.conf_read ? "PENDING" : "NO-CONF"));
+  if (d.esc_fresh)
+  {
+    printf("ok\r\n");
+  }
+  else if (d.esc_age_ms == UINT32_MAX)
+  {
+    printf("NO DATA (STATUS + STATUS_6 broadcasts enabled?)\r\n");
+  }
+  else
+  {
+    printf("STALE %lums\r\n", (unsigned long)d.esc_age_ms);
+  }
+
+  printf("        throttle ADC1=");
+  PrintScaled(d.throttle_mV, 1000);
+  printf("V %u%%%s, brake ADC2=", d.throttle_pct, d.throttle_full ? " FULL" : "");
+  PrintScaled(d.brake_mV, 1000);
+  printf("V %s, max speed ", d.braking ? "ON" : "off");
+  PrintKmh(d.max_kmh_x10, d.speed_limit_ok);
+  printf(" (%ld erpm) since boot", (long)d.max_erpm);
+  if (sinceLastPress)
+  {
+    printf(", ");
+    PrintKmh(d.max_mark_kmh_x10, d.speed_limit_ok);
+    printf(" since last press");
+  }
+  printf("\r\n");
+}
+
+/* Green = REGULAR, blue = GLIDE */
+static void ShowModeOnLeds(void)
+{
+  static int shown = -1;
+  drive_mode_t mode = drive_mode_get();
+
+  if ((int)mode == shown)
+  {
+    return;
+  }
+  shown = (int)mode;
+  if (mode == DRIVE_MODE_GLIDE)
+  {
+    BSP_LED_Off(LED_GREEN);
+    BSP_LED_On(LED_BLUE);
+  }
+  else
+  {
+    BSP_LED_On(LED_GREEN);
+    BSP_LED_Off(LED_BLUE);
   }
 }
 
