@@ -265,7 +265,7 @@ typedef struct {
   uint8_t  fw_minor;
   char     hw_name[VESC_CAN_HW_NAME_LEN];
 
-  /* STATUS 1..5 (only sent if enabled in VESC Tool: App Settings -> General) */
+  /* STATUS 1..6 (only sent if enabled in VESC Tool: App Settings -> General) */
   uint32_t status_tick;             /* last STATUS (1) frame */
   int32_t  erpm;                    /* STATUS   */
   int16_t  current_x10;             /* STATUS   motor current A*10 */
@@ -280,6 +280,11 @@ typedef struct {
   int16_t  pid_pos_x50;             /* STATUS_4 */
   int32_t  tachometer;              /* STATUS_5 */
   int16_t  v_in_x10;                /* STATUS_5 input voltage V*10 */
+  uint32_t status6_tick;            /* last STATUS_6 frame */
+  int16_t  adc1_mV;                 /* STATUS_6 ADC1 pin voltage (ADC app: throttle) */
+  int16_t  adc2_mV;                 /* STATUS_6 ADC2 pin voltage (ADC app: brake) */
+  int16_t  adc3_mV;                 /* STATUS_6 ADC3 pin voltage */
+  int16_t  ppm_x1000;               /* STATUS_6 PPM input -1000..1000 */
 
   /* COMM_GET_VALUES_SELECTIVE reply (vesc_can_request_values). It also updates
      erpm, current_x10, current_in_x10, duty_x1000, v_in_x10, temp_fet_x10, tachometer. */
@@ -312,6 +317,10 @@ typedef struct {
   uint32_t bus_off;                 /* bus-off events (recovered automatically) */
 } vesc_can_stats_t;
 
+/* Called from vesc_can_process() (main-loop context) for every received standard
+   11-bit frame. The VESC core ignores standard ids, so the application uses them. */
+typedef void (*vesc_can_sid_handler_t)(uint16_t sid, const uint8_t *data, uint8_t len);
+
 /* ---------------------------------------------------------------------------
  * Setup and main loop
  * ------------------------------------------------------------------------- */
@@ -322,6 +331,9 @@ bool vesc_can_init(FDCAN_HandleTypeDef *hfdcan, uint8_t my_id);
 /* Decode all frames received since the last call, track bus errors and restart the
    controller after a bus-off. Call it often from the main loop. */
 void vesc_can_process(void);
+
+/* Register the receiver of standard 11-bit frames (NULL = only log them). */
+void vesc_can_set_sid_handler(vesc_can_sid_handler_t handler);
 
 /* ---------------------------------------------------------------------------
  * Write access (all return false if the frame could not be queued)
